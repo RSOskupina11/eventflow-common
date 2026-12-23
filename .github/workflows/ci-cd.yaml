@@ -1,0 +1,78 @@
+name: EventFlow Common CI and release
+on:
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact release version in pom.xml
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: bash mvnw -B clean verify
+
+  publish:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency: eventflow-common-publish
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          server-id: github
+      - name: Publish new release only
+        env:
+          VERSION: ${{ inputs.version }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          base=https://maven.pkg.github.com/rsoskupina11/eventflow-common/com/eventflow
+          existing=0
+          files=0
+          for artifact in eventflow-common configuration-spring-boot-starter resilience-spring-boot-starter; do
+            pom=pom.xml
+            extensions=(pom)
+            if [[ "$artifact" != eventflow-common ]]; then
+              pom="$artifact/pom.xml"
+              extensions+=(jar)
+            fi
+            actual=$(bash mvnw -N -q -f "$pom" help:evaluate -Dexpression=project.version -DforceStdout)
+            [[ "$VERSION" == "$actual" ]] || { echo "Version mismatch for $artifact"; exit 1; }
+            for ext in "${extensions[@]}"; do
+              files=$((files + 1))
+              url="$base/$artifact/$VERSION/$artifact-$VERSION.$ext"
+              status=$(curl -sSL -o /dev/null -w '%{http_code}' -u "$GITHUB_ACTOR:$GITHUB_TOKEN" "$url")
+              case "$status" in
+                200) existing=$((existing + 1)) ;;
+                404) ;;
+                *) echo "Registry returned HTTP $status for $artifact"; exit 1 ;;
+              esac
+            done
+          done
+          if [[ "$existing" -eq "$files" ]]; then
+            echo "Release $VERSION already published"
+          elif [[ "$existing" -ne 0 ]]; then
+            echo "Partial release detected. Refusing to overwrite published files."
+            exit 1
+          else
+            bash mvnw -B clean deploy -DdeployAtEnd=true
+          fi
