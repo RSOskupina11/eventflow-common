@@ -26,6 +26,7 @@ public final class ResilienceClientFactory {
   private final CircuitBreakerRegistry breakers = CircuitBreakerRegistry.ofDefaults();
   private final RetryRegistry retries = RetryRegistry.ofDefaults();
   private final BulkheadRegistry bulkheads = BulkheadRegistry.ofDefaults();
+
   public ResilienceClientFactory(ResilienceProperties properties, MeterRegistry meters) {
     this.properties = properties;
     if (meters != null) {
@@ -64,7 +65,9 @@ public final class ResilienceClientFactory {
       .slowCallRateThreshold(config.circuitBreakerSlowCallRateThreshold())
       .waitDurationInOpenState(Duration.ofMillis(config.circuitBreakerWaitDurationOpenMs()))
       .permittedNumberOfCallsInHalfOpenState(config.circuitBreakerPermittedHalfOpenCalls())
-      .ignoreException(policy.ignoreForBreaker())
+      .ignoreException(error ->
+        error instanceof BulkheadFullException
+          || policy.ignoreForBreaker().test(error))
       .build();
     var retry = RetryConfig.custom()
       .maxAttempts(config.retryMaxAttempts())
